@@ -114,26 +114,7 @@ static FREE: Mutex<[Vec<Arc<Pooled>>; 2]> = Mutex::new([Vec::new(), Vec::new()])
 
 /// Resets an allocator no lease and no thread holds and keeps it for reuse.
 /// (Nothing else can reach it: no thread takes it, no list is on it.)
-///
-/// `LARP_ALLOCATOR_WORKER` (on by default, `=0` off): the reset is the
-/// worker's ([`worker`]), not done here. `free` runs where a lease drops or
-/// a thread's frame moves on, which is a title thread's list reset or open:
-/// there an allocator's reset (the driver gives back what a frame of lists
-/// grew) was among the 2-24 ms resets of the slowest frames
-/// (`docs/rewrite-assessment.md`, section 6).
 fn free(pooled: Arc<Pooled>) {
-    if let Some(tx) = worker() {
-        match tx.send(pooled) {
-            Ok(()) => return,
-            Err(std::sync::mpsc::SendError(back)) => return reset_and_keep(back),
-        }
-    }
-    reset_and_keep(pooled);
-}
-
-/// [`free`]'s reset and keep, on the thread that calls it.
-fn reset_and_keep(pooled: Arc<Pooled>) {
-    let _zone = larp_tracy::zone!("allocator: reset");
     // SAFETY: every list recorded from it since its reset gave its lease
     // back: none is recording, and none the card may still run.
     if let Err(e) = unsafe { pooled.allocator.Reset() } {
@@ -142,60 +123,6 @@ fn reset_and_keep(pooled: Arc<Pooled>) {
     COUNTS[RESET].fetch_add(1, Relaxed);
     let kind = pooled.kind;
     FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].push(pooled);
-}
-
-/// Allocators of each kind the worker keeps made ahead and free, so a
-/// title thread that finds none free seldom makes one itself.
-const SPARE: usize = 8;
-
-/// `LARP_ALLOCATOR_WORKER`: the thread `larp-allocators` that resets what
-/// [`free`] hands it and keeps [`SPARE`] free allocators of each kind made
-/// ahead; `None` when off or when the thread could not start (then
-/// [`free`] resets in place, as before).
-fn worker() -> Option<&'static std::sync::mpsc::Sender<Arc<Pooled>>> {
-    static TX: std::sync::OnceLock<Option<std::sync::mpsc::Sender<Arc<Pooled>>>> = std::sync::OnceLock::new();
-    TX.get_or_init(|| {
-        if !larp_core::switch::on_by_default("LARP_ALLOCATOR_WORKER") {
-            return None;
-        }
-        let (tx, rx) = std::sync::mpsc::channel::<Arc<Pooled>>();
-        let spawned = std::thread::Builder::new().name("larp-allocators".into()).spawn(move || loop {
-            match rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(pooled) => reset_and_keep(pooled),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-            make_spares();
-        });
-        match spawned {
-            Ok(_) => {
-                tracing::info!("command allocators: reset and made ahead on larp-allocators (LARP_ALLOCATOR_WORKER)");
-                Some(tx)
-            }
-            Err(e) => {
-                tracing::warn!("command allocators: no worker thread ({e}); reset where they are let go");
-                None
-            }
-        }
-    })
-    .as_ref()
-}
-
-/// On the worker: free allocators of each kind made up to [`SPARE`].
-fn make_spares() {
-    let Some(host) = crate::host::host() else { return };
-    for kind in [DIRECT, COPY] {
-        while FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].len() < SPARE {
-            let _zone = larp_tracy::zone!("allocator: made ahead");
-            // SAFETY: plain object creation.
-            let Ok(allocator) = (unsafe { host.device.CreateCommandAllocator::<ID3D12CommandAllocator>(kinds(kind)) }) else {
-                return;
-            };
-            COUNTS[ALIVE].fetch_add(1, Relaxed);
-            COUNTS[AHEAD].fetch_add(1, Relaxed);
-            FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].push(Arc::new(Pooled { allocator, kind, state: Mutex::default() }));
-        }
-    }
 }
 
 /// A thread's allocators for the frame, by kind.
@@ -237,7 +164,6 @@ fn open_with<T>(
     with: impl FnOnce(&ID3D12CommandAllocator) -> windows::core::Result<T>,
 ) -> windows::core::Result<(Lease, T)> {
     let frame = crate::queue::presented();
-    let taking = larp_tracy::zone!("allocator: one of this thread's");
     let pooled = TAKEN
         .try_with(|taken| -> windows::core::Result<Arc<Pooled>> {
             let mut taken = taken.borrow_mut();
@@ -262,10 +188,8 @@ fn open_with<T>(
             claim(&p, frame);
             Ok(p)
         })?;
-    drop(taking);
     let lease = Lease { pooled, recording: AtomicBool::new(true) };
     COUNTS[LISTS].fetch_add(1, Relaxed);
-    let _zone = larp_tracy::zone!("allocator: the list reset onto it (driver)");
     let made = with(&lease.pooled.allocator)?;
     Ok((lease, made))
 }
@@ -296,11 +220,9 @@ fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
                 return Err(windows::core::Error::empty());
             };
             crate::made::at(if kind == COPY { "copy command allocator" } else { "command allocator" }, 0);
-            let _zone = larp_tracy::zone!("allocator: made where asked");
             // SAFETY: plain object creation.
             let allocator: ID3D12CommandAllocator = unsafe { host.device.CreateCommandAllocator(kinds(kind)) }?;
             COUNTS[ALIVE].fetch_add(1, Relaxed);
-            COUNTS[MADE_HERE].fetch_add(1, Relaxed);
             Arc::new(Pooled { allocator, kind, state: Mutex::default() })
         }
     };
@@ -337,15 +259,11 @@ const RESET: usize = 1;
 const LISTS: usize = 2;
 const SKIPPED: usize = 3;
 const ALIVE: usize = 4;
-/// Allocators made by the worker ahead ([`make_spares`]), and where a title
-/// thread found none free ([`take`]).
-const AHEAD: usize = 5;
-const MADE_HERE: usize = 6;
 /// Since the last report: allocators a list was opened on in a frame
 /// (counted once a frame each), allocator resets, lists opened on them,
 /// host lists a submission did not send as they held nothing
 /// ([`skipped`]); and allocators alive.
-static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// A submission did not send a host list: it was given back with nothing
 /// recorded since (a title list submitted again with no reset).
@@ -375,8 +293,7 @@ pub(crate) fn alive() -> (u64, usize) {
 /// The report's line, per frame (every build, beside the host objects
 /// made).
 pub(crate) fn log(frames: f64) {
-    let [used, reset, lists, skipped, ahead, made_here] =
-        [USED, RESET, LISTS, SKIPPED, AHEAD, MADE_HERE].map(|i| COUNTS[i].swap(0, Relaxed));
+    let [used, reset, lists, skipped] = [USED, RESET, LISTS, SKIPPED].map(|i| COUNTS[i].swap(0, Relaxed));
     let free = FREE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(Vec::len).sum::<usize>();
     #[cfg(feature = "diagnostics")]
     let untouched = format!(
@@ -387,8 +304,7 @@ pub(crate) fn log(frames: f64) {
     let untouched = "";
     tracing::debug!(
         "command allocators a frame: {:.1} recorded into, {:.1} lists opened on them ({:.1} an allocator), {:.1} reset; \
-         {} alive, {free} of them reset and free, made ahead {ahead}, made where none was free {made_here} (since the \
-         last line); host lists not sent as they held nothing {:.1}{untouched}",
+         {} alive, {free} of them reset and free; host lists not sent as they held nothing {:.1}{untouched}",
         used as f64 / frames,
         lists as f64 / frames,
         lists as f64 / used.max(1) as f64,
