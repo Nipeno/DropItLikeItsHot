@@ -128,6 +128,17 @@ pub(crate) struct Shadow {
     /// but its truth is title memory, whose bytes go up to it at its first
     /// use and at each close of a write lock on it.
     uploaded: Option<Arc<crate::bufobj::Object>>,
+    /// `LARP_OBJECT_DIRECT`: where the CPU maps a buffer object's copy, when
+    /// it is in card memory the CPU maps ([`Shadow::uploaded_copy`]); 0
+    /// otherwise.
+    object_map: usize,
+    /// With `object_map`: the newest submission a queued upload of the copy
+    /// goes ahead of, and the first one that can see its newest write in
+    /// place (`crate::heapfeed::direct_may_write`).
+    object_marks: [AtomicU64; 2],
+    /// With `object_map`: held while bytes are written in place, taken under
+    /// [`OWNED_SENDS`] (in that order only), so two closes write in turn.
+    object_lock: Mutex<()>,
     /// Of a taken buffer's copy: a readback object (`crate::copyback`),
     /// whose ranges the lists declare written are copied back into title
     /// memory behind their submission.
@@ -1781,6 +1792,9 @@ impl Shadow {
             fed: false,
             lines: None,
             uploaded: None,
+            object_map: 0,
+            object_marks: [AtomicU64::new(0), AtomicU64::new(0)],
+            object_lock: Mutex::new(()),
             readback: None,
             held: Default::default(),
             slab: None,
@@ -2057,14 +2071,23 @@ impl Shadow {
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
+        // `LARP_OBJECT_DIRECT`: in card memory the CPU maps, written in
+        // place at closes ([`object_written`]); else, or where it cannot be
+        // made, as before.
+        let direct = if crate::bufobj::direct_wanted() {
+            host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true)
+        } else {
+            None
+        };
         // `LARP_COPY_SLABS=verify|1`: a standing card piece, else committed.
-        let slab = crate::copyslab::take_card(size);
-        let (buffer, card_made) = match &slab {
-            Some(s) => (s.resource().clone(), None),
-            None => {
+        let slab = if direct.is_none() { crate::copyslab::take_card(size) } else { None };
+        let (buffer, card_made, object_map) = match (direct, &slab) {
+            (Some((buffer, data)), _) => (buffer, None, data as usize),
+            (None, Some(s)) => (s.resource().clone(), None, 0),
+            (None, None) => {
                 let at = crate::copyslab::card_counting().then(std::time::Instant::now);
                 let buffer = host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?;
-                (buffer, at.map(|at| at.elapsed().as_nanos() as u64))
+                (buffer, at.map(|at| at.elapsed().as_nanos() as u64), 0)
             }
         };
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
@@ -2074,6 +2097,7 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
         shadow.uploaded = Some(object);
+        shadow.object_map = object_map;
         shadow.slab = slab;
         if let Some(ns) = card_made {
             shadow.card_small = crate::copyslab::card_made(crate::copyslab::CardKind::Uploaded, size, ns);
@@ -3776,6 +3800,14 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
     let mut made: Option<crate::staging::Made> = None;
     loop {
         let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+        // `LARP_OBJECT_DIRECT`: a close's bytes written in place where the
+        // marks allow it; else queued as before.
+        if matches!(why, Upload::Written) && shadow.object_map != 0 {
+            match object_direct(sends, shadow) {
+                None => return,
+                Some(again) => sends = again,
+            }
+        }
         match sends.staging.cut_from(shadow.len, &mut made) {
             Ok(piece) => {
                 owned_upload_held(sends, piece, shadow, why);
@@ -3883,6 +3915,83 @@ fn owned_upload_held_keep(
     }
     sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, len, arena });
     OWNED_WAITING.store(true, Ordering::Release);
+    if shadow.object_map != 0 {
+        shadow.object_marks[0].fetch_max(crate::host::started() + 1, Ordering::Relaxed);
+    }
+}
+
+/// `LARP_OBJECT_DIRECT`: since the last line, a close's bytes written in
+/// place (count, bytes), and queued instead because the marks did not allow
+/// it (count, bytes).
+static OBJECT_DIRECT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// `LARP_OBJECT_DIRECT`: the close of a write lock on the buffer object
+/// whose copy `shadow` is in card memory the CPU maps, with [`OWNED_SENDS`]
+/// held (`sends`). If no queued upload of the copy is still to run and no
+/// submission in flight can see a write in place
+/// (`crate::heapfeed::direct_may_write`), the write's mark is set, the
+/// copy's own lock taken, `sends` let go and title memory's bytes written
+/// into the copy (`None`). Else `sends` back, for the caller to queue the
+/// upload as before.
+fn object_direct(
+    sends: std::sync::MutexGuard<'static, Sends>,
+    shadow: &Arc<Shadow>,
+) -> Option<std::sync::MutexGuard<'static, Sends>> {
+    let Some(object) = &shadow.uploaded else { return Some(sends) };
+    let (finished, started) = (crate::host::finished(), crate::host::started());
+    let marks = &shadow.object_marks;
+    let len = shadow.len as usize;
+    if !crate::heapfeed::direct_may_write(marks[0].load(Ordering::Relaxed), marks[1].load(Ordering::Relaxed), finished, started) {
+        OBJECT_DIRECT[2].fetch_add(1, Ordering::Relaxed);
+        OBJECT_DIRECT[3].fetch_add(len as u64, Ordering::Relaxed);
+        return Some(sends);
+    }
+    marks[1].fetch_max(started + 1, Ordering::Relaxed);
+    let writing = shadow.object_lock.lock().unwrap_or_else(|e| e.into_inner());
+    drop(sends);
+    // SAFETY: the copy is mapped whole at `object_map`, `len` bytes at
+    // least; written only under `object_lock`.
+    let into = unsafe { std::slice::from_raw_parts_mut(shadow.object_map as *mut u8, len) };
+    // Diagnostics builds' check hashes what goes up: read beside, not from
+    // the copy (write-combined).
+    #[cfg(feature = "diagnostics")]
+    {
+        let mut beside = vec![0u8; len];
+        if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+            beside.fill(0);
+        }
+        into.copy_from_slice(&beside);
+        crate::bufobj::sent(object, crate::bufobj::Sent::Close, &beside);
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    {
+        if !crate::host::read_title(shadow.start as *const u8, into) {
+            into.fill(0);
+        }
+        crate::bufobj::sent(object, crate::bufobj::Sent::Close, into);
+    }
+    drop(writing);
+    OBJECT_DIRECT[0].fetch_add(1, Ordering::Relaxed);
+    OBJECT_DIRECT[1].fetch_add(len as u64, Ordering::Relaxed);
+    None
+}
+
+/// `LARP_OBJECT_DIRECT`'s line with the frame line, when in use.
+pub(crate) fn object_direct_line(frames: f64) {
+    if !crate::bufobj::direct_wanted() {
+        return;
+    }
+    let c: [u64; 4] = std::array::from_fn(|i| OBJECT_DIRECT[i].swap(0, Ordering::Relaxed));
+    let all = c[0] + c[2];
+    tracing::info!(
+        "buffer objects written in place at their closes (LARP_OBJECT_DIRECT) per frame: {:.1} ({:.2} MB); queued \
+         instead, an upload pending or a submission in flight saw it {:.1} ({:.2} MB); {:.1} % in place",
+        c[0] as f64 / frames,
+        c[1] as f64 / 1e6 / frames,
+        c[2] as f64 / frames,
+        c[3] as f64 / 1e6 / frames,
+        if all == 0 { 0.0 } else { 100.0 * c[0] as f64 / all as f64 },
+    );
 }
 
 /// `LARP_COPY_SLABS`: the first upload of a copy in a reused card piece of
@@ -3935,6 +4044,9 @@ pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
     let sends = std::mem::take(&mut s.sends);
     for send in &sends {
         s.staging.taken(send.arena, number);
+        if send.copy.object_map != 0 {
+            send.copy.object_marks[0].fetch_max(number, Ordering::Relaxed);
+        }
     }
     sends
 }

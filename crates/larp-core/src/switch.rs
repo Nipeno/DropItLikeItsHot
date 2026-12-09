@@ -15,6 +15,13 @@ pub fn on(name: &str) -> bool {
     value_on(name, std::env::var_os(name).as_deref())
 }
 
+/// [`on`] for a switch that is on unless set to an off word: unset reads as
+/// on.
+pub fn on_by_default(name: &str) -> bool {
+    let value = std::env::var_os(name);
+    value.is_none() || value_on(name, value.as_deref())
+}
+
 /// Read a switch from a value already read, as [`on`] does; `name` is only
 /// for the warning.
 fn value_on(name: &str, value: Option<&OsStr>) -> bool {
@@ -61,6 +68,13 @@ mod tests {
     #[test]
     fn unset_is_unset() {
         assert_eq!(said(None), Said::Unset);
+    }
+
+    #[test]
+    fn on_by_default_reads_unset_as_on() {
+        // A name no test sets.
+        assert!(super::on_by_default("LARP_TEST_SWITCH_NEVER_SET_7F3A"));
+        assert!(!value_on("x", Some(OsStr::new("0"))));
     }
 
     #[test]

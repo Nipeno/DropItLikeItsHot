@@ -31,10 +31,17 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use super::lanes::SPAN;
 
 /// `LARP_HEAP_DIRECT`: whether the fed heap is asked for in card memory the
-/// CPU maps. Read once.
+/// CPU maps. On by default (`LARP_HEAP_DIRECT=0` for the copy queue as
+/// before); a host without such memory feeds through the copy queue
+/// whatever it says. Read once.
+///
+/// Why on: two unattended A/B sessions (`docs/rewrite-assessment.md`,
+/// section 6): 36.09 -> 35.04 ms a frame, p95 42.7 -> 40.4 ms; the card
+/// buffer against the model, 92 MiB compared, 0 bytes differ; the picture
+/// checked by eye.
 pub(crate) fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("LARP_HEAP_DIRECT"))
+    *ON.get_or_init(|| larp_core::switch::on_by_default("LARP_HEAP_DIRECT"))
 }
 
 struct Marks {
@@ -66,7 +73,7 @@ fn stripes_of(from: usize, to: usize) -> std::ops::RangeInclusive<usize> {
 /// Whether a write in place is safe for a stripe whose marks are `copy` and
 /// `direct`, with submissions up to `started` sent and up to `finished`
 /// done.
-pub(super) fn may_write(copy: u64, direct: u64, finished: u64, started: u64) -> bool {
+pub(crate) fn may_write(copy: u64, direct: u64, finished: u64, started: u64) -> bool {
     let copy_landed = copy <= finished;
     let seen_in_flight = direct > finished && direct <= started;
     copy_landed && !seen_in_flight
@@ -137,6 +144,14 @@ pub(super) fn sent(queued: &[super::Queued], number: u64) {
             }
         }
     }
+}
+
+/// Diagnostics (the card check, `heapfeed::check`): whether stripe `s`'s
+/// last queued copy has run, so the card buffer holds what the feed put
+/// there.
+#[cfg(feature = "diagnostics")]
+pub(super) fn copy_landed(s: usize) -> bool {
+    MARKS.get().and_then(|m| m.copy.get(s)).is_some_and(|c| c.load(Relaxed) <= crate::host::finished())
 }
 
 /// The meter's line (`heapfeed::line`), when in use.

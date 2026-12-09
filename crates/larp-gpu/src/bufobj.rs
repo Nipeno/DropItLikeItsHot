@@ -65,6 +65,15 @@ pub(crate) mod seen;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod rings;
 
+/// `LARP_OBJECT_DIRECT=1`: an object's copy in card memory the CPU maps
+/// (GPU_UPLOAD), and its bytes written there in place at a write lock's
+/// close where that is as safe as the queued upload it replaces
+/// (`crate::shadow::object_written`). Read once.
+pub(crate) fn direct_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_OBJECT_DIRECT"))
+}
+
 /// The heap an object of the class lies in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]

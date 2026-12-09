@@ -226,6 +226,7 @@ impl Meter {
         crate::memwatch::start();
         super::objects_line();
         crate::heapfeed::line(frames);
+        crate::shadow::object_direct_line(frames);
         copy_line(frames);
         presents_ahead_line();
         crate::shadow::back_line(frames);
