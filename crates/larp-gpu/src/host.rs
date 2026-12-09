@@ -4127,7 +4127,7 @@ pub(crate) fn inflight_raise(landed: u32, k: u32) -> u32 {
 /// 0xffff_ffff reads as [`INFLIGHT_NONE`]; a flagged piece that draws it
 /// copies nothing and its landing goes the old way, once every 2^32.
 fn inflight_tickets_landed(plans: &[&CardPlan]) {
-    let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut work = crate::stall::lock(&CARD_WORK, crate::stall::Doing::CardWorkLock);
     let Some(work) = work.as_mut() else {
         return;
     };
@@ -5094,7 +5094,7 @@ fn plan_card_order(runs: &[&HostList]) {
         return;
     }
     // The card copies go in a list of the card's own work.
-    let card = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    let card = crate::stall::lock(&CARD_WORK, crate::stall::Doing::CardWorkLock).is_some();
     let (written, by_copy, owners) = {
         let line = line();
         if line.written.is_empty() {
@@ -7382,7 +7382,7 @@ impl Host {
         static READY: OnceLock<bool> = OnceLock::new();
         *READY.get_or_init(|| match self.make_card_work() {
             Ok(work) => {
-                *CARD_WORK.lock().unwrap_or_else(|e| e.into_inner()) = Some(work);
+                *crate::stall::lock(&CARD_WORK, crate::stall::Doing::CardWorkLock) = Some(work);
                 true
             }
             Err(e) => {
@@ -7618,7 +7618,7 @@ impl Host {
         if declared.is_empty() && dirty.is_empty() && copies.is_empty() {
             return None;
         }
-        let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut work = crate::stall::lock(&CARD_WORK, crate::stall::Doing::CardWorkLock);
         let work = work.as_mut()?;
         // A copy whose shader writes are declared for the first time gets
         // its bytes from before, whole.
@@ -7932,7 +7932,7 @@ impl Host {
     /// when nothing of ours is on the card, so the compare's results start
     /// from the beginning again.
     fn card_done(&self, plan: CardPlan) {
-        let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut work = crate::stall::lock(&CARD_WORK, crate::stall::Doing::CardWorkLock);
         let Some(work) = work.as_mut() else {
             return;
         };
@@ -8075,7 +8075,7 @@ impl Host {
             }
         }
         let differs = {
-            let work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
+            let work = crate::stall::lock(&CARD_WORK, crate::stall::Doing::CardWorkLock);
             work.as_ref().map(|work| (work.differs.1, (work.differs.2 / 4) as usize))
         };
         let mut pieces: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize, u64)> = Vec::new();
@@ -8201,7 +8201,7 @@ impl Host {
         // yet; every one before it has (the submission lock).
         if inflight_fetch()
             && after > 1
-            && let Some(inflight) = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|w| w.inflight.as_mut())
+            && let Some(inflight) = crate::stall::lock(&CARD_WORK, crate::stall::Doing::CardWorkLock).as_mut().and_then(|w| w.inflight.as_mut())
         {
             inflight.brought.extend(pieces.iter().map(|(shadow, lo, hi, _)| (shadow.clone(), *lo, *hi, after - 1)));
         }
@@ -8277,7 +8277,7 @@ impl Host {
         type Piece = (Arc<crate::shadow::Shadow>, usize, usize, usize, u64);
         let mut pieces: Vec<Piece> = Vec::new();
         {
-            let work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
+            let work = crate::stall::lock(&CARD_WORK, crate::stall::Doing::CardWorkLock);
             let Some(work) = work.as_ref() else {
                 return false;
             };
@@ -8565,7 +8565,7 @@ impl Host {
         if plan.ranges.is_empty() {
             return;
         }
-        let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut work = crate::stall::lock(&CARD_WORK, crate::stall::Doing::CardWorkLock);
         let Some(work) = work.as_mut() else {
             return;
         };
@@ -10226,6 +10226,11 @@ impl HostList {
     pub(crate) fn close(&self) {
         crate::query::close(self);
         self.card_budget_out();
+        // With the sums on (`LARP_CARD_TIMES`): the close's own work under
+        // marks of its own, not in the stretch of the list's last draw.
+        if crate::cardzones::times() {
+            crate::cardzones::own(self, "layer: at the close, the fills held for it");
+        }
         // The fills held for the close (`crate::fillclose`), on the thread
         // that closes the list.
         self.deferred().at_close.run(true);
@@ -10535,6 +10540,9 @@ impl HostList {
             })
             .collect();
         if !barriers.is_empty() {
+            if crate::cardzones::times() {
+                crate::cardzones::own(self, "layer: at the close, its textures back to their resting state");
+            }
             // SAFETY: an open list and live textures (`away`).
             unsafe { self.list.ResourceBarrier(&barriers) };
         }
@@ -13765,6 +13773,51 @@ impl Host {
         let buffer = self.uav_buffer_from(&heap, 0, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
+    }
+
+    /// [`Host::uav_buffer_in_heap`] in card memory the CPU maps
+    /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`, where the host has it), the buffer
+    /// mapped: what the CPU writes there the card reads in place, with no
+    /// copy (`LARP_HEAP_DIRECT`, `crate::heapfeed`). `None` where the host
+    /// has no such heaps or one could not be made or mapped: the caller then
+    /// makes the default one.
+    pub(crate) fn uav_buffer_in_mapped_heap(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
+        if !crate::hostcaps::of(&self.device).upload_heaps {
+            return None;
+        }
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: size.max(1),
+            Properties: D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
+                ..Default::default()
+            },
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation.
+        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
+        let heap = match made.ok().and(heap) {
+            Some(heap) => heap,
+            None => {
+                tracing::warn!(size, "host buffers: no heap in card memory the CPU maps for an unordered-access buffer");
+                return None;
+            }
+        };
+        let buffer = self.uav_buffer_from(&heap, 0, size)?;
+        let read = D3D12_RANGE::default();
+        let mut data: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: a live buffer in a CPU-visible heap; nothing read back.
+        if unsafe { buffer.Map(0, Some(&raw const read), Some(&mut data)) }.is_err() || data.is_null() {
+            tracing::warn!(size, "host buffers: a buffer in card memory the CPU maps could not be mapped");
+            return None;
+        }
+        crate::made::at("card buffer", size);
+        MADE[4].fetch_add(1, Ordering::Relaxed);
+        MADE[5].fetch_add(size, Ordering::Relaxed);
+        crate::hostmem::heap(pool, &heap);
+        note_buffer("unordered access, over a heap of its own the CPU maps", &buffer, size);
+        Some((buffer, heap, data.cast()))
     }
 
     /// A buffer as [`Host::uav_buffer`]'s of `size` bytes placed at byte

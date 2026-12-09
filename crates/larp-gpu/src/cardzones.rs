@@ -270,6 +270,46 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     }
 }
 
+/// `LARP_CARD_SPLIT=<hash>,<hash>` with the sums on ([`times`]): the draws of
+/// pipelines with one of these programs take a mark just before the draw
+/// call and one just after, so the draw's own time ("…: the draw") stands
+/// apart from what its pipeline's stretch otherwise holds: the bind's
+/// preparation after its mark, the targets made ready, and what the title
+/// records after the draw up to the next pipeline ("…: after the draw").
+/// Only the named pipelines: a mark around every draw would fill the
+/// lists' marks ([`limit`]).
+pub(crate) fn split(p: &crate::pipeline::host::HostPipeline) -> bool {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    let hashes = HASHES.get_or_init(|| {
+        std::env::var("LARP_CARD_SPLIT")
+            .unwrap_or_default()
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect()
+    });
+    times() && !hashes.is_empty() && p.stages.iter().any(|s| hashes.iter().any(|h| s.shader.hash.eq_ignore_ascii_case(h)))
+}
+
+/// The marks of [`split`]: `after` false just before the draw call, true
+/// just after it.
+pub(crate) fn around_draw(list: &HostList, p: &crate::pipeline::host::HostPipeline, after: bool) {
+    static NAMES: Mutex<Vec<(u64, bool, &'static str)>> = Mutex::new(Vec::new());
+    let key = p.pso.as_raw() as u64 ^ if after { 0x5a5a_0000_0000_0000 } else { 0xa5a5_0000_0000_0000 };
+    mark(list, key, || {
+        let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = p.pso.as_raw() as u64;
+        if let Some(&(_, _, n)) = names.iter().find(|(k, a, _)| *k == raw && *a == after) {
+            return Cow::Borrowed(n);
+        }
+        let n: &'static str = Box::leak(
+            format!("{}: {}", pipeline(p), if after { "after the draw" } else { "the draw" }).into_boxed_str(),
+        );
+        names.push((raw, after, n));
+        Cow::Borrowed(n)
+    });
+}
+
 /// [`mark`] for work of the layer's own, by its name.
 #[inline(always)]
 pub(crate) fn own(list: &HostList, name: &'static str) {
@@ -733,6 +773,22 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
         s.stretches += 1;
         s.ticks += ticks;
         s.longest = s.longest.max(ticks);
+        // `LARP_CARD_SPLIT`: what ends a split draw's "after" stretch, for
+        // its first lists (the stretch holds what no mark names).
+        if mark.name.ends_with(": after the draw") {
+            static SAID: AtomicU64 = AtomicU64::new(0);
+            if SAID.fetch_add(1, Ordering::Relaxed) < 12 {
+                let next = marks.get(k + 1).map_or("the list's close", |m| m.name.as_ref());
+                tracing::info!(
+                    mark = %mark.name,
+                    ms = crate::host::host().and_then(|h| h.queue_clock(queue)).map_or(0.0, |(_, hz)| ticks as f64 * 1e3 / hz.max(1) as f64),
+                    ended_by = next,
+                    mark_in_list = k,
+                    marks_in_list = marks.len(),
+                    "card split: what ends a split draw's stretch (LARP_CARD_SPLIT)"
+                );
+            }
+        }
     }
 }
 

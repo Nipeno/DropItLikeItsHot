@@ -62,6 +62,17 @@ use crate::staging::{Made, Piece, Staging, Want};
 
 /// `LARP_HEAPFEED_SHARDS`: announcements under several locks by stripe.
 mod lanes;
+/// Diagnostics: announcements to stripes the card may still read.
+#[cfg(feature = "diagnostics")]
+mod air;
+/// `LARP_HEAP_DIRECT`: announcements written in place.
+mod direct;
+
+/// `LARP_HEAP_DIRECT`: whether the fed heap is asked for in card memory the
+/// CPU maps ([`direct`]).
+pub(crate) fn direct_wanted() -> bool {
+    direct::wanted()
+}
 
 /// What the title's announcement was (for the counts only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +228,9 @@ struct Heap {
 /// lock again and goes on from that range ([`written`], [`fill`]).
 struct Feed {
     heap: Option<Heap>,
+    /// `LARP_HEAP_DIRECT`: where the CPU maps the card buffer, when
+    /// announcements are written in place ([`direct`]); 0 otherwise.
+    direct: usize,
     queued: Vec<Queued>,
     staging: Staging,
     /// The ranges the card alone writes, `[from, to)`, sorted and apart
@@ -237,6 +251,7 @@ struct Feed {
 
 static FEED: Mutex<Feed> = Mutex::new(Feed {
     heap: None,
+    direct: 0,
     queued: Vec::new(),
     staging: Staging::new("upload memory of the fed graphics heap", uploads_made),
     cards_own: Vec::new(),
@@ -331,6 +346,9 @@ impl Feed {
     fn queue(&mut self, start: usize, from: usize, to: usize, made: &mut Option<Made>) -> Result<(), Want> {
         let len = (to - from) as u64;
         let Piece { buffer, offset, data, arena } = self.staging.cut_from(len, made)?;
+        if self.direct != 0 {
+            direct::queued(from - start, to - start);
+        }
         // With the check: taken into the model, and from there into the
         // upload memory (write-combined: not read back).
         #[cfg(feature = "diagnostics")]
@@ -348,6 +366,37 @@ impl Feed {
         self.queued.push(Queued { buffer, offset, arena, at: (from - start) as u64, len });
         QUEUED.store(true, Ordering::Release);
         Ok(())
+    }
+
+    /// `LARP_HEAP_DIRECT`: title bytes `[from, to)` of the heap to be written
+    /// in place into the card buffer, where [`direct::may`] allows it. The
+    /// decision and the stripes' marks are made in this section of the
+    /// feed's lock, so in order with the copies queued around it; the bytes
+    /// themselves are written by the caller once the lock is let go
+    /// (`later`): writes into card memory go over the bus, and under the one
+    /// lock they held every recording thread up (the final A/B, section 6 of
+    /// `docs/rewrite-assessment.md`). With the check they are written here,
+    /// through the model. False: not taken; the caller queues the range.
+    fn put_direct(&mut self, start: usize, from: usize, to: usize, later: &mut Vec<(usize, usize, usize)>) -> bool {
+        if self.direct == 0 || !direct::may(from - start, to - start) {
+            return false;
+        }
+        let dst = (self.direct + (from - start)) as *mut u8;
+        // With the check: taken into the model, and from there into the card
+        // buffer (write-combined: not read back).
+        #[cfg(feature = "diagnostics")]
+        if let Some(model) = &mut self.model {
+            let beside = &mut model[from - start..to - start];
+            take(from, beside.as_mut_ptr(), to - from);
+            // SAFETY: `dst` maps `to - from` bytes of the card buffer (the
+            // heap's range lies in it), apart from the model.
+            unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), dst, to - from) };
+            direct::wrote(from - start, to - start);
+            return true;
+        }
+        direct::wrote(from - start, to - start);
+        later.push((from, dst as usize, to - from));
+        true
     }
 }
 
@@ -410,6 +459,21 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
             );
         }
         feed.heap = Some(Heap { start, end, shadow: shadow.clone() });
+        // `LARP_HEAP_DIRECT`: announcements written in place, once this
+        // fill's copy has run ([`direct`]). Not with lanes, whose
+        // announcements take locks of their own.
+        if let Some(mapped) = shadow.fed_mapping() {
+            if lanes::count_in_use() > 1 {
+                tracing::warn!("LARP_HEAP_DIRECT: not used with LARP_HEAPFEED_SHARDS; the heap is fed through the copy queue");
+            } else {
+                feed.direct = mapped as usize;
+                direct::start(end - start);
+                tracing::info!(
+                    "the fed graphics heap in card memory the CPU maps (LARP_HEAP_DIRECT): announcements written in place, \
+                     queued where a copy into their stripe is pending or a submission in flight saw it"
+                );
+            }
+        }
         // (Before the range: a caller that finds the range finds the copy.)
         let _ = FED.set(shadow.clone());
         RANGE[0].store(start as u64, Ordering::Release);
@@ -498,6 +562,10 @@ pub fn written(address: usize, len: usize, event: Event) {
     if stop != 0 && (address >= stop || end <= start) {
         return;
     }
+    #[cfg(feature = "diagnostics")]
+    if stop != 0 {
+        air::announced(stop - start, address.max(start) - start, end.min(stop) - start);
+    }
     if lanes::count_in_use() > 1 {
         return lanes::written(address, end, len, event);
     }
@@ -507,6 +575,8 @@ pub fn written(address: usize, len: usize, event: Event) {
     let mut made: Option<Made> = None;
     // Whether this announcement is counted among those refused in part.
     let mut refused = false;
+    // Ranges taken for writing in place, written once the lock is let go.
+    let mut later: Vec<(usize, usize, usize)> = Vec::new();
     loop {
         let mut feed = feed();
         let held = std::time::Instant::now();
@@ -524,7 +594,8 @@ pub fn written(address: usize, len: usize, event: Event) {
             let pieces = outside(from, to, &feed.cards_own);
             let mut kept = 0;
             for (a, b) in pieces {
-                match feed.queue(start, a, b, &mut made) {
+                let done = if feed.put_direct(start, a, b, &mut later) { Ok(()) } else { feed.queue(start, a, b, &mut made) };
+                match done {
                     Ok(()) => {
                         kept += b - a;
                         count(2 * event as usize, 1);
@@ -553,6 +624,10 @@ pub fn written(address: usize, len: usize, event: Event) {
         }
         drop(feed);
         count(HELD_US, held.elapsed().as_micros() as u64);
+        // `LARP_HEAP_DIRECT`: the bytes taken in place, with no lock held.
+        for (from, dst, len) in later.drain(..) {
+            take(from, dst as *mut u8, len);
+        }
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
         let Some((want, a)) = wanted else { return };
@@ -1539,6 +1614,16 @@ pub(crate) fn line(frames: f64) {
         n(c[FAULTED]),
     );
     lie_line(frames);
+    #[cfg(feature = "diagnostics")]
+    air::line(frames);
+    direct::line(frames);
+}
+
+/// The heap's title range's length, once known (0 before).
+#[cfg(feature = "diagnostics")]
+fn heap_len() -> usize {
+    let (start, stop) = (RANGE[0].load(Ordering::Acquire) as usize, RANGE[1].load(Ordering::Acquire) as usize);
+    stop.saturating_sub(start)
 }
 
 /// How the copies of the sends since the last line lie in the card buffer
@@ -1626,6 +1711,9 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
         }
         // After the feed's own (the first fill), under its lock.
         lanes::drain(&mut queued, number);
+        #[cfg(feature = "diagnostics")]
+        air::sent(heap_len(), &queued, number);
+        direct::sent(&queued, number);
         let heap = feed.heap.as_ref()?;
         (queued, heap.shadow.buffer.clone())
     };
@@ -1652,6 +1740,9 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
         }
         // After the feed's own (the first fill), under its lock.
         lanes::drain(&mut queued, number);
+        #[cfg(feature = "diagnostics")]
+        air::sent(heap_len(), &queued, number);
+        direct::sent(&queued, number);
         let Some(heap) = &feed.heap else { return };
         (queued, heap.shadow.buffer.clone())
     };

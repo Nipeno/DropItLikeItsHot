@@ -56,10 +56,19 @@ use crate::object::This;
 
 /// The title's upscaler is answered by DLSS or FSR where the host has one
 /// (checked when the title loads; with neither, the title keeps its own).
-/// `LARP_UPSCALER=off` leaves the title's own, unhooked.
+/// `LARP_UPSCALER=off` (or `0`, the same choice in the settings table,
+/// `larp_game::settings`) leaves the title's own, unhooked.
 pub fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_UPSCALER").map_or(true, |v| !v.trim().eq_ignore_ascii_case("off")))
+    *ON.get_or_init(|| upscaler_value_wanted(std::env::var("LARP_UPSCALER").ok().as_deref()))
+}
+
+/// Whether a `LARP_UPSCALER` value leaves the title's upscaler hooked.
+fn upscaler_value_wanted(value: Option<&str>) -> bool {
+    value.is_none_or(|v| {
+        let v = v.trim();
+        !(v.eq_ignore_ascii_case("off") || v == "0")
+    })
 }
 
 /// The upscalers: the title's own (TAA2), DLSS, FSR, and DLSS Ray
@@ -2149,5 +2158,20 @@ mod nan_guard_tests {
         assert_eq!(sanitize_scalars(2.5, 8.3), (2.5, 8.3));
         assert_eq!(sanitize_scalars(0.0, -1.0), (1.0, 16.667));
         assert_eq!(sanitize_scalars(f32::NAN, f32::INFINITY), (1.0, 16.667));
+    }
+}
+
+#[cfg(test)]
+mod upscaler_switch_tests {
+    #[test]
+    fn off_and_zero_unhook_the_upscaler() {
+        use super::upscaler_value_wanted as wanted;
+        assert!(wanted(None));
+        assert!(wanted(Some("dlss")));
+        assert!(wanted(Some("1")));
+        assert!(!wanted(Some("off")));
+        assert!(!wanted(Some(" OFF ")));
+        assert!(!wanted(Some("0")));
+        assert!(!wanted(Some("0 ")));
     }
 }

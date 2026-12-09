@@ -698,7 +698,8 @@ pub(super) fn frame_thread_class() -> Class {
         Some("larp-land") => Class::Lander,
         Some("larp-late-wait" | "larp-value-wait" | "larp-textures" | "larp-frame-pacer") => Class::Helper,
         Some(name) if name.starts_with("larp-wide-") => Class::Helper,
-        // (`LARP_URGENT_THREADS=1`: the urgent pipeline threads bind as frame threads.)
+        // (Upstream's `LARP_URGENT_THREADS=1`, not read in this port, bound the urgent
+        // pipeline threads as frame threads.)
         Some(name) if name.starts_with("larp-pipelines-urgent-") => Class::Helper,
         _ => Class::LayerUnknown,
     }

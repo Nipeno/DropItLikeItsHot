@@ -6266,11 +6266,21 @@ impl State {
             if let Some(viewport) = frontend {
                 viewports(list, &[viewport]);
             }
+            let split = crate::cardzones::times()
+                .then(|| crate::pipeline::host_pipeline(self.pipeline as This))
+                .flatten()
+                .filter(|p| crate::cardzones::split(p));
+            if let Some(p) = split {
+                crate::cardzones::around_draw(list, p, false);
+            }
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
                     .DrawInstanced(count, instances, from, first_instance)
             };
+            if let Some(p) = split {
+                crate::cardzones::around_draw(list, p, true);
+            }
             if hud.is_some() { scissors(list, &self.scissors); }
             if frontend.is_some() {
                 viewports(list, &self.viewports);
@@ -6555,11 +6565,21 @@ impl State {
                 self.set_hud_scissors(list, viewport);
                 viewports(list, &[viewport]);
             }
+            let split = crate::cardzones::times()
+                .then(|| crate::pipeline::host_pipeline(self.pipeline as This))
+                .flatten()
+                .filter(|p| crate::cardzones::split(p));
+            if let Some(p) = split {
+                crate::cardzones::around_draw(list, p, false);
+            }
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
                     .DrawIndexedInstanced(indices, instances, first, base, first_instance)
             };
+            if let Some(p) = split {
+                crate::cardzones::around_draw(list, p, true);
+            }
             if hud.is_some() {
                 scissors(list, &self.scissors);
                 viewports(list, &self.viewports);
@@ -6785,6 +6805,27 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
+        // `LARP_CARD_SPLIT`: marks around the execution of a named draw
+        // pipeline, and its shape logged for its first executions.
+        let split = (kind != DISPATCH && crate::cardzones::times() && crate::cardzones::split(p)).then_some(p);
+        if let Some(p) = split {
+            static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 12 {
+                tracing::info!(
+                    pipeline = %crate::cardzones::pipeline(p),
+                    kind,
+                    max,
+                    stride,
+                    counted = counter.is_some(),
+                    in_parts = parts.is_some(),
+                    rects_by_geometry_stage = p.rects,
+                    rects_as_first_triangle = made_rects,
+                    topology = self.topology,
+                    "card split: an indirect execution of a named pipeline (LARP_CARD_SPLIT)"
+                );
+            }
+            crate::cardzones::around_draw(list, p, false);
+        }
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -6807,6 +6848,9 @@ impl State {
                 )
             }
         };
+        if let Some(p) = split {
+            crate::cardzones::around_draw(list, p, true);
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]

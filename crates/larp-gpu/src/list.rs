@@ -187,6 +187,18 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
         .collect()
 }
 
+/// With the card's sums on (`LARP_CARD_TIMES`): a mark of the title's own
+/// non-draw work (copies, barriers, clears, resolves), whose time otherwise
+/// lies in the stretch of the draw or dispatch before it.
+#[inline(always)]
+fn title_mark(this: This, name: &'static str) {
+    if crate::cardzones::times()
+        && let Some(list) = host_list(this)
+    {
+        crate::cardzones::own(list, name);
+    }
+}
+
 /// The host list behind a title list, if there is a host GPU.
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     if this.is_null() {
@@ -1016,6 +1028,7 @@ const UAV_BARRIER: Barrier = Barrier {
 
 /// Returns the console's barrier "actions" (none).
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
+    title_mark(this, "title: barriers");
     let _zone = larp_tracy::zone_fine!("list: barrier");
     if let Some(list) = host_list(this)
         && !barriers.is_null()
@@ -1190,6 +1203,7 @@ extern "system" fn copy_buffer_region(
     src_offset: u64,
     len: u64,
 ) {
+    title_mark(this, "title: copy buffer region");
     let _zone = larp_tracy::zone_fine!("list: copy buffer region");
     if let Some(list) = host_list(this)
         && let Some(to) = buffer_range(dst, dst_offset, len)
@@ -1216,6 +1230,7 @@ fn unlike(dst: This, src: This) -> bool {
 }
 
 extern "system" fn copy_resource(this: This, dst: This, src: This) {
+    title_mark(this, "title: copy resource");
     let _zone = larp_tracy::zone_fine!("list: copy resource");
     use windows::core::Interface;
     let Some(list) = host_list(this) else {
@@ -1276,6 +1291,7 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
+    title_mark(this, "title: copy texture region");
     let _zone = larp_tracy::zone_fine!("list: copy texture region");
     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
     use windows::core::Interface;
@@ -1656,6 +1672,7 @@ extern "system" fn resolve(
     src_sub: u32,
     format: u32,
 ) {
+    title_mark(this, "title: resolve");
     let _zone = larp_tracy::zone_fine!("list: resolve");
     if let Some(list) = host_list(this)
         && let (Some(to), Some(from)) = (
@@ -1725,6 +1742,7 @@ extern "system" fn clear_rtv(
     count: u32,
     rects: *const Rect,
 ) {
+    title_mark(this, "title: clear target");
     let _zone = larp_tracy::zone_fine!("list: clear");
     let (Some(list), Some(record)) = (host_list(this), crate::descriptor::rtv_record(handle))
     else {
@@ -1775,6 +1793,7 @@ extern "system" fn clear_dsv(
     count: u32,
     rects: *const Rect,
 ) {
+    title_mark(this, "title: clear depth");
     let _zone = larp_tracy::zone_fine!("list: clear");
     use windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAGS;
     let (Some(list), Some(record)) = (host_list(this), crate::descriptor::dsv_record(handle))
@@ -1824,6 +1843,7 @@ extern "system" fn clear_dsv(
 /// `CopyMemoryToMemoryX(destination, source, size, flags)`: GPU addresses
 /// are title memory, copied at submission like buffer copies (if mapped).
 extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags: u32) {
+    title_mark(this, "title: copy memory");
     let _zone = larp_tracy::zone_fine!("list: copy memory");
     if let Some(list) = host_list(this)
         && dst != 0
@@ -1936,6 +1956,7 @@ extern "system" fn resolve_queries(
     buffer: This,
     offset: u64,
 ) {
+    title_mark(this, "title: resolve queries");
     let _zone = larp_tracy::zone_fine!("list: resolve queries");
     use crate::query::{BINARY_OCCLUSION as BINARY, OCCLUSION, PIPELINE_STATISTICS, TIMESTAMP};
     let Some((data, size)) = crate::resource::buffer_bytes(buffer) else {
@@ -2588,6 +2609,7 @@ extern "system" fn wait_value64(
 /// syncs and accesses, the texture barriers on the textures' host copies,
 /// which are in the layouts the title states (`crate::barriers`).
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
+    title_mark(this, "title: barriers (enhanced)");
     let _zone = larp_tracy::zone_fine!("list: barrier groups");
     // Diagnostics: counted.
     #[cfg(feature = "diagnostics")]

@@ -2,9 +2,10 @@
 //! with `LARP_CAPTURE=<folder>`, every frame whose number is a power of
 //! two (the frames the log reports) is saved as `frame-<n>.png`, at half
 //! size. The target dumps, the operations, cells and bytes are in builds
-//! with diagnostics only: for the frames `LARP_CAPTURE_FRAMES` lists with
-//! `LARP_DUMP_TARGETS` set, and for a frame asked for on demand
-//! ([`key`], F7; or a file named `now` in the folder).
+//! with diagnostics only: for the frames `LARP_CAPTURE_FRAMES` lists
+//! (comma-separated frame numbers) with `LARP_DUMP_TARGETS` set, and for a
+//! frame asked for on demand ([`key`], F7; or a file named `now` in the
+//! folder), with `LARP_CAPTURE_RUN=<n>` frames from there.
 
 use std::path::PathBuf;
 
@@ -23,14 +24,16 @@ pub(crate) fn folder() -> Option<&'static PathBuf> {
 static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
 /// Whether `frame` is one asked for on demand: the frame of [`NOW`] and,
-/// with `LARP_CAPTURE_FRAMES=<n>`, the `n - 1` after it. For an event
+/// with `LARP_CAPTURE_RUN=<n>`, the `n - 1` after it. For an event
 /// no key press can be timed to (the first frames after a screen closes):
 /// the key is pressed ahead of it and the event falls inside the run of
-/// frames.
+/// frames. (This was read from `LARP_CAPTURE_FRAMES`, which [`listed`]
+/// reads as a list of frame numbers: `=5` meant both "frame 5" and "a run
+/// of 5".)
 fn on_demand(frame: u64) -> bool {
     static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let frames = *FRAMES.get_or_init(|| {
-        std::env::var("LARP_CAPTURE_FRAMES").ok().and_then(|n| n.parse().ok()).filter(|&n| n != 0).unwrap_or(1)
+        std::env::var("LARP_CAPTURE_RUN").ok().and_then(|n| n.trim().parse().ok()).filter(|&n| n != 0).unwrap_or(1)
     });
     let now = NOW.load(std::sync::atomic::Ordering::Relaxed);
     now != u64::MAX && frame >= now && frame - now < frames

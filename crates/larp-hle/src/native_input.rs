@@ -132,7 +132,8 @@ fn rd_u64(b: &[u8], o: usize) -> u64 {
 
 
 
-/// Bind mode (`LARP_CAMERA_PROBE=bind`): subscribe mode, plus NATIVE KEYBOARD
+/// Bind mode (upstream's `LARP_CAMERA_PROBE=bind`; this port reads no
+/// `LARP_CAMERA_PROBE`): subscribe mode, plus NATIVE KEYBOARD
 /// BINDINGS. Every 60 frames, on the game's input-update thread, under the
 /// control system's lock: every mapping's SOURCE SET (mapping+0x10: {cap,
 /// count, ptr to 12-byte entries {source, second, mode}}, shared between
@@ -818,7 +819,8 @@ fn bind_keyboard() {
 }
 
 
-/// Subscribe mode (`LARP_CAMERA_PROBE=subscribe`): dump mode, plus each frame
+/// Subscribe mode (upstream's `LARP_CAMERA_PROBE=subscribe`, not read
+/// here): dump mode, plus each frame
 /// (on the game's input-update thread, from the entry of `0x2232ff0`) the
 /// game's own `0x41c9310(registry index 0)` = subscribe the control system to
 /// the keyboard/mouse device. Idempotent in the game (an index already in one

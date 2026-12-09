@@ -559,7 +559,7 @@ pub(crate) fn shapes_in_use() -> [u64; 2] {
     let before = if now == 1 { u8::MAX } else { now - 1 };
     let used = SHAPE_MINUTE.iter().filter(|m| matches!(m.load(Relaxed), m if m == now || m == before)).count();
     MINUTE.store(if now == u8::MAX { 1 } else { now + 1 }, Relaxed);
-    let all = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).shapes;
+    let all = crate::stall::lock(&VIEWS, crate::stall::Doing::ViewsLock).shapes;
     [used as u64, all as u64]
 }
 
@@ -669,7 +669,7 @@ fn shape_number(shape: Shape) -> Option<u32> {
         Err(_) => {
             #[cfg(feature = "diagnostics")]
             had(2);
-            VIEWS.lock().unwrap_or_else(|e| e.into_inner()).shape(shape, h)?
+            crate::stall::lock(&VIEWS, crate::stall::Doing::ViewsLock).shape(shape, h)?
         }
     };
     SHAPE_NUMBERS.with_borrow_mut(|kept| {
@@ -886,7 +886,7 @@ fn words_for(view: View) -> [u32; 2] {
         }
         _ => {}
     }
-    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).entry(view)
+    crate::stall::lock(&VIEWS, crate::stall::Doing::ViewsLock).entry(view)
 }
 
 /// For the minute line (`crate::memline`), every build: the table's
@@ -895,7 +895,7 @@ fn words_for(view: View) -> [u32; 2] {
 /// numbered.
 pub(crate) fn table_figures() -> [u64; 5] {
     use std::sync::atomic::Ordering::Relaxed;
-    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let views = crate::stall::lock(&VIEWS, crate::stall::Doing::ViewsLock);
     [
         views.list.len() as u64,
         views.list.capacity() as u64,
@@ -916,7 +916,7 @@ pub(crate) fn table_figures() -> [u64; 5] {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn views_kept() -> [u64; 8] {
     use std::sync::atomic::Ordering::Relaxed;
-    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let views = crate::stall::lock(&VIEWS, crate::stall::Doing::ViewsLock);
     let each = size_of::<(View, u32)>() as u64;
     let shape = size_of::<Shape>() as u64;
     let (mut constants, mut placed) = (0, 0);
@@ -1343,7 +1343,7 @@ pub(crate) fn forget(resource: usize) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&resource);
-    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut views = crate::stall::lock(&VIEWS, crate::stall::Doing::ViewsLock);
     let Some(entries) = views.by_resource.remove(&resource) else {
         return;
     };
@@ -1379,7 +1379,7 @@ pub(crate) fn forget(resource: usize) {
 fn view_at(i: u32, generation: u32) -> Option<View> {
     match generation >> KIND_SHIFT {
         0 => {
-            let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+            let views = crate::stall::lock(&VIEWS, crate::stall::Doing::ViewsLock);
             let (view, current) = views.list.get(i as usize)?;
             (*current == generation).then(|| view.clone())
         }
