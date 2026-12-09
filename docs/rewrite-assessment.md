@@ -529,7 +529,7 @@ LARP_RECORD_*: 18, LARP_HDR_*: 17, LARP_NATIVE_*: 10, LARP_DSTORAGE_*: 9, LARP_R
 | LARP_BIND_FAST | LIVE | crates/larp-gpu/src/bindfast.rs:27 | 1 | 0 | 4 | off | bool | yes | yes | no | no |  |
 | LARP_BOOK | TEST-ONLY | crates/larp-shader/src/emit/levers.rs:542 | 0 | 2 | 2 | - | - | no | no | no | no |  |
 | LARP_BOOK_DIGESTS | TEST-ONLY | crates/larp-shader/src/emit/levers.rs:577 | 0 | 1 | 1 | - | - | no | no | no | no |  |
-| LARP_BUFFER_AHEAD | LIVE | crates/larp-gpu/src/bufahead.rs:56 | 1 | 0 | 12 | type default | string | no | yes | no | no |  |
+| LARP_BUFFER_AHEAD | LIVE | crates/larp-gpu/src/bufahead.rs:56 | 1 | 0 | 12 | on (=0 off) | string | no | yes | no | no |  |
 | LARP_BUFFER_AHEAD_FRAME_MB | LIVE | crates/larp-gpu/src/bufahead.rs:115 | 1 | 0 | 1 | 32 | string | no | no | no | no |  |
 | LARP_BUFFER_AHEAD_FRAME_N | LIVE | crates/larp-gpu/src/bufahead.rs:119 | 1 | 0 | 1 | 32 | string | no | no | no | no |  |
 | LARP_BUFFER_AHEAD_IDLE_MB | LIVE | crates/larp-gpu/src/bufahead.rs:123 | 1 | 0 | 1 | 128 | string | no | no | no | no |  |
@@ -551,12 +551,12 @@ LARP_RECORD_*: 18, LARP_HDR_*: 17, LARP_NATIVE_*: 10, LARP_DSTORAGE_*: 9, LARP_R
 | LARP_CARD_WAIT_BOUND_S | LIVE | crates/larp-gpu/src/host/cardwait.rs:52 | 1 | 0 | 4 | 30 | string | yes | no | no | no |  |
 | LARP_CLAMP_RANGE | DEV-ONLY | crates/larp-core/src/sense.rs:90 | 1 | 3 | 1 | unset (None) | string | yes | no | no | no | gate: LARP_DEV=1 (else removed from env by sense::scrub_env, crates/larp-core/src/sense.rs:120) |
 | LARP_COLOUR_GUARD | LIVE | crates/larp-shader/src/lib.rs:102 | 2 | 0 | 3 | unset (None) | float/string | no | no | no | no |  |
-| LARP_COMPILE_ASYNC | LIVE | crates/larp-gpu/src/pipeline/make.rs:429 | 1 | 0 | 3 | off | bool | no | no | no | no |  |
+| LARP_COMPILE_ASYNC | LIVE | crates/larp-gpu/src/pipeline/make.rs:429 | 1 | 0 | 3 | on (=0 off) | bool | no | no | no | no |  |
 | LARP_CONTROLS | LIVE | crates/larp-hle/src/modules/gameinput/mouse.rs:41 | 1 | 0 | 5 | type default | string | yes | yes | no | no | legacy alias DARNER_CONTROLS also read |
 | LARP_CONTROLS_INI | LIVE | crates/larp-hle/src/modules/gameinput/mouse.rs:246 | 1 | 0 | 3 | unset (None) | path | yes | no | no | no |  |
 | LARP_COPY_SCATTER | LIVE | crates/larp-gpu/src/host/scatter.rs:27 | 1 | 0 | 17 | unset (None) | bool | yes | yes | no | no |  |
 | LARP_COPY_SCATTER_MAX | LIVE | crates/larp-gpu/src/host/scatter.rs:48 | 1 | 0 | 1 | u64::MAX | bool | yes | no | no | no |  |
-| LARP_COPY_SLABS | LIVE | crates/larp-gpu/src/copyslab.rs:121 | 1 | 0 | 32 | unset (None) | bool | no | yes | no | no |  |
+| LARP_COPY_SLABS | LIVE | crates/larp-gpu/src/copyslab.rs:121 | 1 | 0 | 32 | on (=0 off) | bool | no | yes | no | no |  |
 | LARP_COPY_SLABS_CARD_MB | LIVE | crates/larp-gpu/src/copyslab.rs:667 | 1 | 0 | 2 | 1024 | int | no | no | no | no |  |
 | LARP_COPY_SLABS_MB | LIVE | crates/larp-gpu/src/copyslab.rs:154 | 1 | 0 | 2 | 256 | float | no | no | no | no |  |
 | LARP_COPY_SLABS_MEM | LIVE | crates/larp-gpu/src/copyslab.rs:148 | 1 | 0 | 6 | unset (None) | string | no | no | no | no |  |
@@ -656,7 +656,7 @@ LARP_RECORD_*: 18, LARP_HDR_*: 17, LARP_NATIVE_*: 10, LARP_DSTORAGE_*: 9, LARP_R
 | LARP_HEAPL_KEEP | LIVE | crates/larp-hle/src/modules/heapkeep.rs:87 | 1 | 0 | 5 | default | int | yes | yes | no | no |  |
 | LARP_HEAPL_KEEP_MB | LIVE | crates/larp-hle/src/modules/heapkeep.rs:96 | 1 | 0 | 1 | 64 | int | yes | no | no | no |  |
 | LARP_HEAPL_KEEP_REGIONS | LIVE | crates/larp-hle/src/modules/heapkeep.rs:101 | 1 | 0 | 1 | 256 | string | yes | no | no | no |  |
-| LARP_HEAP_AHEAD | LIVE | crates/larp-gpu/src/heaps.rs:703 | 1 | 0 | 11 | unset (None) | float | no | yes | no | no |  |
+| LARP_HEAP_AHEAD | LIVE | crates/larp-gpu/src/heaps.rs:703 | 1 | 0 | 11 | on (=0 off) | float | no | yes | no | no |  |
 | LARP_HEAP_AHEAD_UPLOAD_HEAPS | LIVE | crates/larp-gpu/src/heaps.rs:567 | 1 | 0 | 1 | 4 | int | no | no | no | no |  |
 | LARP_HEAP_AHEAD_UPLOAD_MB | LIVE | crates/larp-gpu/src/heaps.rs:553 | 1 | 0 | 1 | 1024 | int | no | no | no | no |  |
 | LARP_HEAP_CHECK | LIVE | crates/larp-gpu/src/heapfeed.rs:266 | 1 | 0 | 5 | off | bool | yes | no | no | no |  |
@@ -738,7 +738,7 @@ LARP_RECORD_*: 18, LARP_HDR_*: 17, LARP_NATIVE_*: 10, LARP_DSTORAGE_*: 9, LARP_R
 | LARP_NVPROFILE | LIVE | crates/larp-gpu/src/nvprofile.rs:232 | 1 | 0 | 9 | unset (None) | bool | yes | yes | no | no |  |
 | LARP_NV_USER_ZERO | LIVE | crates/larp-shader/src/lib.rs:116 | 2 | 0 | 2 | unset (None) | bool/string | no | yes | no | no |  |
 | LARP_OBJECTS_LINE | LIVE | crates/larp-gpu/src/host.rs:1146 | 1 | 0 | 1 | 60 | string | no | no | no | no |  |
-| LARP_ONE_MAKER | LIVE | crates/larp-gpu/src/copyslab.rs:167 | 1 | 0 | 13 | unset (None) | bool | no | yes | no | no |  |
+| LARP_ONE_MAKER | LIVE | crates/larp-gpu/src/copyslab.rs:167 | 1 | 0 | 13 | on (=0 off) | bool | no | yes | no | no |  |
 | LARP_ONE_QUEUE | LIVE | crates/larp-gpu/src/queues.rs:96 | 1 | 0 | 2 | off | bool | no | no | no | no |  |
 | LARP_OPT_COPY_BATCH | LIVE | crates/larp-gpu/src/perf_flags.rs:26 | 1 | 0 | 1 | on (unset=on; 0/off disables) | bool | no | no | no | no |  |
 | LARP_OPT_LIST_REUSE | LIVE | crates/larp-gpu/src/perf_flags.rs:38 | 1 | 0 | 0 | on (unset=on; 0/off disables) | bool | no | no | no | no |  |
