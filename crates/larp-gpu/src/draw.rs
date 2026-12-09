@@ -468,12 +468,6 @@ pub(crate) struct State {
     /// slot that reads zeros for null constant views
     /// ([`State::null_constants`]).
     list_views: crate::host::FastMap<(usize, usize), u32>,
-    /// Where the null word of a stage that reads no view table was last put
-    /// ([`State::stage_lists`]): the list's number, the title heap, the
-    /// word, its chunk and offset. Reused while all hold (the list's scratch
-    /// and its chunk views stay until its reset or `list_views` is emptied,
-    /// which drop this too), instead of putting the same word at every draw.
-    lone_null: Option<(u64, usize, u32, usize, u64)>,
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
     /// The blocks the list handed out to the title (`list.rs`,
@@ -844,7 +838,6 @@ impl State {
         self.persistent.iter_mut().for_each(|b| b.made = false);
         self.singles.1.clear();
         self.list_views.clear();
-        self.lone_null = None;
         self.tables_gone = true;
     }
 }
@@ -2081,7 +2074,6 @@ impl State {
             lent: _,
             singles,
             list_views,
-            lone_null,
             tables_gone,
             upload_blocks,
             part,
@@ -2147,7 +2139,6 @@ impl State {
         singles.0 = 0;
         singles.1.reuse();
         list_views.reuse();
-        *lone_null = None;
         *tables_gone = false;
         upload_blocks.reuse();
         *part = 0;
@@ -5253,21 +5244,9 @@ impl State {
             words.push(host.title_null());
             starts.push(Placed { slot: 0, source: Source::Own(0), len: 1, chunk: 0, offset: 0 });
         }
-        // The stage's own lists, together. A lone null word where it was put
-        // already in this list ([`State::lone_null`]).
+        // The stage's own lists, together.
         if !words.is_empty() {
-            let id = list.id();
-            let again = self.lone_null.filter(|&(at, key, word, ..)| lone && at == id && key == heap_key && word == words[0]);
-            let (chunk, offset) = match again {
-                Some((.., chunk, offset)) => (chunk, offset),
-                None => {
-                    let put = self.put(list, heap_key, host, words)?;
-                    if lone {
-                        self.lone_null = Some((id, heap_key, words[0], put.0, put.1));
-                    }
-                    put
-                }
-            };
+            let (chunk, offset) = self.put(list, heap_key, host, words)?;
             for p in starts.iter_mut() {
                 if let Source::Own(start) = p.source {
                     (p.chunk, p.offset) = (chunk, offset + start as u64 * 4);

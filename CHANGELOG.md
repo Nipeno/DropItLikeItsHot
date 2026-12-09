@@ -6,13 +6,11 @@
   queue that every submission waited for. In the test scene: 36.1 -> 35.0 ms a frame, the slowest 5 % of frames
   42.7 -> 40.4 ms, and the GPU's wait for the copy queue 3.6 -> 1.4 ms. `LARP_HEAP_DIRECT=0` goes back to the
   copy queue. Cards without GPU upload heaps use the copy queue as before.
-- Recording-thread and list-reset changes, **no measurable effect** (a first measurement claimed 9 % less CPU and
-  2 ms a frame; that was the NVIDIA driver compiling shaders in the background for the old build, see below):
-  root views find a refresh already asked without a lock; a stage with no view tables reuses its null word; two
-  per-draw counters are gone from release builds; `LARP_BIND_FAST` on by default; a list's reset hands what it only
-  frees to the reaper (`LARP_RESET_REAP`, on); command allocators are reset and made ahead on a worker thread
-  (`LARP_ALLOCATOR_WORKER`, on). Measured clean (three builds, all from one folder): recording threads 133.3 /
-  133.0 / 132.6 ms a frame, frames 34.3 / 34.6 / 34.2 ms: the same within run-to-run spread.
+- Tried and taken back, as they measured no effect: a lock-free cache of root views' refreshes, reusing a stage's
+  null word, handing a list reset's frees to the reaper, resetting command allocators on a worker thread, and
+  `LARP_BIND_FAST` on by default (three builds measured clean: recording threads 133.3 / 133.0 / 132.6 ms a frame,
+  frames 34.3 / 34.6 / 34.2 ms). Kept: two per-draw counters gone from release builds, and timings of a list
+  reset's parts in the profiler. A first measurement had claimed 9 % less CPU; that was the driver (below).
 - **Note for testing builds:** after a new larp.exe is put in a folder the NVIDIA driver has not seen, it compiles
   shaders in the background (55-120 ms of CPU a frame in our runs) until its cache for that folder is warm; a game
   that is killed instead of quit may never save it. Compare builds from one folder, and let a new install warm up.

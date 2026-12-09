@@ -1,4 +1,4 @@
-//! `LARP_BIND_FAST` (on by default, `=0` off): a bind that changes the host list's pipeline
+//! `LARP_BIND_FAST=1` (off): a bind that changes the host list's pipeline
 //! back to one the list already had skips the list's notes of it.
 //!
 //! At every change of pipeline the bind tells the list the pipeline's name
@@ -20,13 +20,13 @@ use std::sync::OnceLock;
 
 use crate::host::FastMap;
 
-/// Whether `LARP_BIND_FAST` is on (asked once; on unless `=0`).
+/// Whether `LARP_BIND_FAST=1` (asked once).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = larp_core::switch::on_by_default("LARP_BIND_FAST");
+        let on = std::env::var_os("LARP_BIND_FAST").is_some_and(|v| v == "1");
         if on {
-            tracing::info!("draw: a list's notes of a pipeline it had already skipped (LARP_BIND_FAST)");
+            tracing::info!("draw: a list's notes of a pipeline it had already skipped (LARP_BIND_FAST=1)");
         }
         on
     })

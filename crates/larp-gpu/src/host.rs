@@ -1209,14 +1209,6 @@ pub(crate) struct HostList {
     /// them returns with no lock. Written with `deferred` locked, and
     /// emptied with it ([`HostList::clear`]), so a copy found here is held.
     held_lately: [std::sync::atomic::AtomicUsize; HELD_LATELY],
-    /// Refreshes the list asked ([`Deferred::refreshed`]), each as a tag of
-    /// its key and the `refresh_epoch` it was asked at ([`refresh_tag`]),
-    /// at the place the tag falls on, 0 for none: [`HostList::defer_refresh`]
-    /// and [`HostList::defer_exact`] of one of them return with no lock (root
-    /// views ask at their every draw). Written with `deferred` locked; a
-    /// change of the epoch (the set emptied) leaves every tag stale, and the
-    /// list's reset empties them ([`HostList::clear`]).
-    refreshed_lately: [std::sync::atomic::AtomicU64; HELD_LATELY],
     /// Upload memory for data the list's draws make (expanded vertices),
     /// reused after a reset.
     scratch: Mutex<Scratch>,
@@ -2614,24 +2606,6 @@ impl Deferred {
         } = self;
         ALIVE[6].fetch_sub(uploads.len() as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(*upload_bytes, Ordering::Relaxed);
-        // `LARP_RESET_REAP`: what only gives memory back (upload buffers,
-        // kept objects, held objects, held copies) goes to the reaper's
-        // thread, not freed here on the title's recording thread, where the
-        // last references made resets of 2 to 33 ms (the slowest 1 % of
-        // frames: `docs/rewrite-assessment.md`, section 6).
-        if reset_reap() && (!uploads.is_empty() || !kept.is_empty() || !held.is_empty() || !copies_held.is_empty()) {
-            let _zone = larp_tracy::zone!("list reset: to the reaper");
-            // Drained, not taken: the containers keep their capacity for the
-            // list's next recording ([`Reuse`]).
-            #[allow(clippy::drain_collect)]
-            let drops = ResetDrops(
-                uploads.drain(..).collect(),
-                kept.drain(..).collect(),
-                held.drain(..).collect(),
-                copies_held.drain().map(|(_, copy)| copy).collect(),
-            );
-            reap_now(*upload_bytes as usize, drops);
-        }
         copies.reuse();
         uploads.reuse();
         *upload_bytes = 0;
@@ -2658,42 +2632,6 @@ impl Deferred {
         *ends_at_write = false;
     }
 }
-
-/// A refresh's key and the epoch it is asked at, mixed into one nonzero
-/// tag ([`HostList::refreshed_lately`]): splitmix64 over the four words, so
-/// two keys share a tag about once in 2^64.
-fn refresh_tag((copy, address, len): (usize, usize, usize), epoch: u64) -> u64 {
-    fn mix(mut z: u64) -> u64 {
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-    let mut h = 0x9e37_79b9_7f4a_7c15_u64;
-    for word in [copy as u64, address as u64, len as u64, epoch] {
-        h = mix(h ^ word);
-    }
-    h | 1
-}
-
-/// `LARP_RESET_REAP` (on by default, `=0` off): a list's reset hands what
-/// only gives memory back to the reaper ([`Deferred::clear`], `crate::list`).
-pub(crate) fn reset_reap() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on_by_default("LARP_RESET_REAP"))
-}
-
-/// What a list's reset hands the reaper ([`reset_reap`]): dropped there, in
-/// field order, as the reset dropped them.
-struct ResetDrops(
-    #[allow(dead_code)] Vec<ID3D12Resource>,
-    #[allow(dead_code)] Vec<windows::core::IUnknown>,
-    #[allow(dead_code)] Vec<Box<dyn std::any::Any + Send>>,
-    #[allow(dead_code)] Vec<std::sync::Arc<crate::shadow::Shadow>>,
-);
-
-// SAFETY: host objects are free-threaded; the reaper drops these as the
-// submission paths' retirements are dropped there (`retire_release`).
-unsafe impl Send for ResetDrops {}
 
 /// The most bytes of capacity one container of a list's ([`Deferred`],
 /// `crate::draw::State`) keeps across the list's reset; one that grew
@@ -5154,7 +5092,6 @@ impl Host {
                 list7,
                 deferred: Mutex::default(),
                 held_lately: Default::default(),
-                refreshed_lately: Default::default(),
                 scratch: Mutex::default(),
                 named: Mutex::default(),
                 entries: Mutex::default(),
@@ -9182,9 +9119,6 @@ impl HostList {
             for held in &self.held_lately {
                 held.store(0, Ordering::Relaxed);
             }
-            for tag in &self.refreshed_lately {
-                tag.store(0, Ordering::Relaxed);
-            }
         }
         #[cfg(feature = "diagnostics")]
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
@@ -9870,25 +9804,13 @@ impl HostList {
         len: usize,
         ask: Ask,
     ) {
-        let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
-        let Some(slot) = self.refresh_unasked(key) else { return };
         let mut deferred = self.deferred();
+        let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.refreshed.insert(key) {
             deferred
                 .copies
                 .push(Step::Refresh(shadow.clone(), address, len, ask));
         }
-        slot.store(refresh_tag(key, self.refresh_epoch.load(Ordering::Relaxed)), Ordering::Relaxed);
-    }
-
-    /// For a refresh `key`: `None` if [`HostList::refreshed_lately`] shows it
-    /// asked at this epoch (in `refreshed`, nothing to do), else its place
-    /// there, to be written once it is in `refreshed`. Asked and written on
-    /// the list's recording thread; the epoch moves only on it.
-    fn refresh_unasked(&self, key: (usize, usize, usize)) -> Option<&std::sync::atomic::AtomicU64> {
-        let tag = refresh_tag(key, self.refresh_epoch.load(Ordering::Relaxed));
-        let slot = &self.refreshed_lately[(tag >> 7) as usize % HELD_LATELY];
-        (slot.load(Ordering::Relaxed) != tag).then_some(slot)
     }
 
     /// Brings exactly `[address, address + len)` of a buffer's host copy up
@@ -9902,14 +9824,12 @@ impl HostList {
         len: usize,
         ask: Ask,
     ) {
+        let mut deferred = self.deferred();
         // Apart from a plain refresh of the same range.
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len | 1 << 63);
-        let Some(slot) = self.refresh_unasked(key) else { return };
-        let mut deferred = self.deferred();
         if deferred.refreshed.insert(key) {
             deferred.copies.push(Step::Exact(shadow.clone(), address, len, ask));
         }
-        slot.store(refresh_tag(key, self.refresh_epoch.load(Ordering::Relaxed)), Ordering::Relaxed);
     }
 
     /// Shaders of the list write `[address, address + len)` of a buffer's
@@ -12247,22 +12167,5 @@ mod memory_saver_tests {
         assert_eq!([idle_ms_for(Some(3 * GIB), false), idle_ms_for(Some(3 * GIB), true)], [5_000, 3_000]);
         assert_eq!([idle_ms_for(Some(GIB), false), idle_ms_for(Some(GIB), true)], [2_000, 2_000]);
         assert_eq!(idle_ms_for(None, true), 5_000);
-    }
-}
-#[cfg(test)]
-mod refresh_tag_tests {
-    use super::refresh_tag;
-
-    #[test]
-    fn tags_tell_keys_and_epochs_apart() {
-        let key = (0x1000, 0x2000, 256);
-        let t = refresh_tag(key, 0);
-        assert_ne!(t, 0);
-        assert_eq!(t, refresh_tag(key, 0));
-        assert_ne!(t, refresh_tag(key, 1), "a new epoch must leave the tag stale");
-        assert_ne!(t, refresh_tag((0x1040, 0x2000, 256), 0));
-        assert_ne!(t, refresh_tag((0x1000, 0x2004, 256), 0));
-        assert_ne!(t, refresh_tag((0x1000, 0x2000, 260), 0));
-        assert_ne!(t, refresh_tag((0x1000, 0x2000, 256 | 1 << 63), 0), "exact and plain refreshes are apart");
     }
 }

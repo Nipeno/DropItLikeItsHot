@@ -921,14 +921,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
     {
         let _zone = larp_tracy::zone!("list reset: the list's upload memory");
-        let mut uploads = uploads.lock().unwrap_or_else(|e| e.into_inner());
-        // `LARP_RESET_REAP`: freed on the reaper's thread (`crate::host::reset_reap`).
-        if crate::host::reset_reap() && !uploads.is_empty() {
-            let bytes = uploads.iter().map(Vec::capacity).sum();
-            crate::host::reap_now(bytes, std::mem::take(&mut *uploads));
-        } else {
-            uploads.clear();
-        }
+        uploads.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
     // The parts of a recording that was cut and never submitted go with it
     // (a submission takes the parts it runs).
