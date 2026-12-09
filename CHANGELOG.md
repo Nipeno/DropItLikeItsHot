@@ -6,14 +6,16 @@
   queue that every submission waited for. In the test scene: 36.1 -> 35.0 ms a frame, the slowest 5 % of frames
   42.7 -> 40.4 ms, and the GPU's wait for the copy queue 3.6 -> 1.4 ms. `LARP_HEAP_DIRECT=0` goes back to the
   copy queue. Cards without GPU upload heaps use the copy queue as before.
-- **Less CPU on the game's recording threads: about 9 % on those threads, and about 2 ms a frame faster where the
-  CPU was the limit.** Root views no longer take a lock and a set insert at every draw (a refresh asked again at
-  the next draw is found without a lock); a stage with no view tables reuses its null word instead of writing it
-  every draw; two per-draw counters that every recording thread wrote are gone from release builds;
-  `LARP_BIND_FAST` is on by default. A list's reset hands what it only frees (upload buffers, kept objects) to
-  the background reaper (`LARP_RESET_REAP`, on; `=0` off). In the test scene: the recording threads 142.8 ->
-  130.0 ms a frame (summed), the game's job threads 210 -> 185, frames 36.9 -> 34.9 ms, frames over 50 ms 5 -> 3
-  in 4 minutes; Reflex sleeps again (15 ms a frame) where it did not at all.
+- Recording-thread and list-reset changes, **no measurable effect** (a first measurement claimed 9 % less CPU and
+  2 ms a frame; that was the NVIDIA driver compiling shaders in the background for the old build, see below):
+  root views find a refresh already asked without a lock; a stage with no view tables reuses its null word; two
+  per-draw counters are gone from release builds; `LARP_BIND_FAST` on by default; a list's reset hands what it only
+  frees to the reaper (`LARP_RESET_REAP`, on); command allocators are reset and made ahead on a worker thread
+  (`LARP_ALLOCATOR_WORKER`, on). Measured clean (three builds, all from one folder): recording threads 133.3 /
+  133.0 / 132.6 ms a frame, frames 34.3 / 34.6 / 34.2 ms: the same within run-to-run spread.
+- **Note for testing builds:** after a new larp.exe is put in a folder the NVIDIA driver has not seen, it compiles
+  shaders in the background (55-120 ms of CPU a frame in our runs) until its cache for that folder is warm; a game
+  that is killed instead of quit may never save it. Compare builds from one folder, and let a new install warm up.
 - `LARP_CPU_SAMPLE_START=<file>`: the CPU sampler starts when the file appears (unattended test runs).
 - `LARP_OBJECT_DIRECT=1` (off by default): buffer objects written in place too. It evens frames out (p95 about
   2.5 ms lower), but it moves about 14 MB a frame of writes onto the submitting thread, so it is no faster on
