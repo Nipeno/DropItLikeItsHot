@@ -6,6 +6,15 @@
   queue that every submission waited for. In the test scene: 36.1 -> 35.0 ms a frame, the slowest 5 % of frames
   42.7 -> 40.4 ms, and the GPU's wait for the copy queue 3.6 -> 1.4 ms. `LARP_HEAP_DIRECT=0` goes back to the
   copy queue. Cards without GPU upload heaps use the copy queue as before.
+- **Less CPU on the game's recording threads: about 9 % on those threads, and about 2 ms a frame faster where the
+  CPU was the limit.** Root views no longer take a lock and a set insert at every draw (a refresh asked again at
+  the next draw is found without a lock); a stage with no view tables reuses its null word instead of writing it
+  every draw; two per-draw counters that every recording thread wrote are gone from release builds;
+  `LARP_BIND_FAST` is on by default. A list's reset hands what it only frees (upload buffers, kept objects) to
+  the background reaper (`LARP_RESET_REAP`, on; `=0` off). In the test scene: the recording threads 142.8 ->
+  130.0 ms a frame (summed), the game's job threads 210 -> 185, frames 36.9 -> 34.9 ms, frames over 50 ms 5 -> 3
+  in 4 minutes; Reflex sleeps again (15 ms a frame) where it did not at all.
+- `LARP_CPU_SAMPLE_START=<file>`: the CPU sampler starts when the file appears (unattended test runs).
 - `LARP_OBJECT_DIRECT=1` (off by default): buffer objects written in place too. It evens frames out (p95 about
   2.5 ms lower), but it moves about 14 MB a frame of writes onto the submitting thread, so it is no faster on
   average yet.
