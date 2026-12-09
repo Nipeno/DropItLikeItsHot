@@ -261,7 +261,7 @@ pub fn value(field: Field) -> f32 {
     get(field)
 }
 
-/// Draws of replacements given the constants, since the start (the log).
+/// Whether a replacement was given the constants yet (0 or 1; the F10 menu).
 pub(crate) static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(test)]

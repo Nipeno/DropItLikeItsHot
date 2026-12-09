@@ -919,13 +919,24 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     // Every submission of the list has run (submissions are waited for).
     // SAFETY: the title passes one of our lists.
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
-    uploads.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    {
+        let _zone = larp_tracy::zone!("list reset: the list's upload memory");
+        let mut uploads = uploads.lock().unwrap_or_else(|e| e.into_inner());
+        // `LARP_RESET_REAP`: freed on the reaper's thread (`crate::host::reset_reap`).
+        if crate::host::reset_reap() && !uploads.is_empty() {
+            let bytes = uploads.iter().map(Vec::capacity).sum();
+            crate::host::reap_now(bytes, std::mem::take(&mut *uploads));
+        } else {
+            uploads.clear();
+        }
+    }
     // The parts of a recording that was cut and never submitted go with it
     // (a submission takes the parts it runs).
     {
         // SAFETY: the title passes one of our lists, and neither records
         // into it nor submits it during its reset.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+        let _zone = larp_tracy::zone!("list reset: earlier parts");
         list.earlier.clear();
         list.gate.clear();
         list.taken.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -935,6 +946,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     with_state(this, |host, state| {
         host.reset();
         crate::cardzones::own(host, crate::cardzones::START);
+        let _zone = larp_tracy::zone!("list reset: draw state");
         state.reset(pipeline);
     });
     S_OK
